@@ -85,7 +85,9 @@ function Update-RenovateFiles($reportFile, $root, [string[]]$groups) {
         foreach ($manager in $repository.Value.packageFiles.PSObject.Properties) {
             foreach ($file in $manager.Value) {
                 $filePath = Join-Path $root $file.packageFile
+                $content = [IO.File]::ReadAllText($filePath)
                 $lines = [IO.File]::ReadAllLines($filePath)
+                $replacements = @()
                 $changed = $false
 
                 foreach ($dep in $file.deps) {
@@ -101,10 +103,20 @@ function Update-RenovateFiles($reportFile, $root, [string[]]$groups) {
                     $depPattern = "(?<![\w.])" + [regex]::Escape($dep.depName) + "(?![\w.])"
                     $valuePattern = "(?<![\w.])" + [regex]::Escape($dep.currentValue) + "(?![\w.])"
                     $found = $false
-                    for ($i = 0; $i -lt $lines.Length; $i++) {
-                        if ($lines[$i] -match $depPattern -and $lines[$i] -match $valuePattern) {
-                            $lines[$i] = [regex]::Replace($lines[$i], $valuePattern, $update.newValue.Replace('$', '$$'))
-                            $found = $true
+                    # Managers regex : depName et version peuvent etre sur des lignes differentes (annotation # renovate:)
+                    if ($dep.replaceString -and $content.Contains($dep.replaceString)) {
+                        $replacements += [PSCustomObject]@{
+                            Old = $dep.replaceString
+                            New = [regex]::Replace($dep.replaceString, $valuePattern, $update.newValue.Replace('$', '$$'))
+                        }
+                        $found = $true
+                    }
+                    else {
+                        for ($i = 0; $i -lt $lines.Length; $i++) {
+                            if ($lines[$i] -match $depPattern -and $lines[$i] -match $valuePattern) {
+                                $lines[$i] = [regex]::Replace($lines[$i], $valuePattern, $update.newValue.Replace('$', '$$'))
+                                $found = $true
+                            }
                         }
                     }
 
@@ -120,10 +132,12 @@ function Update-RenovateFiles($reportFile, $root, [string[]]$groups) {
 
                 if ($changed) {
                     # Conserve l'encodage (BOM) et les fins de ligne d'origine
-                    $content = [IO.File]::ReadAllText($filePath)
                     $newLine = if ($content -match "`r`n") { "`r`n" } else { "`n" }
                     $bom = $content.Length -gt 0 -and [IO.File]::ReadAllBytes($filePath)[0] -eq 0xEF
                     $text = ($lines -join $newLine) + $(if ($content -match "(`r`n|`n)$") { $newLine })
+                    foreach ($replacement in $replacements) {
+                        $text = $text.Replace($replacement.Old, $replacement.New)
+                    }
                     [IO.File]::WriteAllText($filePath, $text, (New-Object Text.UTF8Encoding $bom))
                 }
             }
